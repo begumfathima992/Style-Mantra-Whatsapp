@@ -1,0 +1,20 @@
+{
+  "name": "order_confirmed",
+  "language": "en_GB",
+  "category": "UTILITY",
+  "parameter_format": "NAMED",
+  "components": [
+    {
+      "type": "BODY",
+      "text": "Hi {{name}}, thank you! Your Style Mantra order {{order_code}} for {{total}} is confirmed.\n\n{{fulfilment}}\n\nWe'll message you here with the next update.",
+      "example": {
+        "body_text_named_params": [
+          { "param_name": "name", "example": "Aisha" },
+          { "param_name": "order_code", "example": "SM-1042" },
+          { "param_name": "total", "example": "£68.95" },
+          { "param_name": "fulfilment", "example": "Collection from our Ilford Lane shop. We'll tell you when it's ready." }
+        ]
+      }
+    }
+  ]
+}

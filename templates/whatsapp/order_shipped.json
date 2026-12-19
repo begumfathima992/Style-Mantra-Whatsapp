@@ -1,0 +1,19 @@
+{
+  "name": "order_shipped",
+  "language": "en_GB",
+  "category": "UTILITY",
+  "parameter_format": "NAMED",
+  "components": [
+    {
+      "type": "BODY",
+      "text": "Hi {{name}}, your Style Mantra order {{order_code}} has been dispatched.\n\nTracking: {{tracking}}\n\nReply here if you have any questions about your delivery.",
+      "example": {
+        "body_text_named_params": [
+          { "param_name": "name", "example": "Aisha" },
+          { "param_name": "order_code", "example": "SM-1042" },
+          { "param_name": "tracking", "example": "Royal Mail TT123456789GB" }
+        ]
+      }
+    }
+  ]
+}

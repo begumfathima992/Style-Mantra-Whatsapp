@@ -1,0 +1,24 @@
+{
+  "name": "order_ready_v2",
+  "language": "en_GB",
+  "category": "UTILITY",
+  "parameter_format": "NAMED",
+  "components": [
+    {
+      "type": "BODY",
+      "text": "Hi {{name}}, your Style Mantra order {{order_code}} is ready for collection.\n\nReply here if you have any questions about your order.",
+      "example": {
+        "body_text_named_params": [
+          {
+            "param_name": "name",
+            "example": "Aisha"
+          },
+          {
+            "param_name": "order_code",
+            "example": "SM-1042"
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,32 @@
+import "server-only";
+import { after } from "next/server";
+import { env } from "../env";
+import { supabaseAdmin } from "../supabase/admin";
+import { whatsapp } from "../whatsapp";
+import { processQueue } from "./process";
+import { SupabaseQueueRepo } from "./repo";
+
+export function runQueue(timeBudgetMs = 50_000) {
+  const e = env();
+  return processQueue({
+    repo: new SupabaseQueueRepo(supabaseAdmin()),
+    client: whatsapp(),
+    language: e.WA_TEMPLATE_LANGUAGE,
+    templateNames: { new_arrival: e.WA_TEMPLATE_NEW_ARRIVAL },
+    batchSize: e.QUEUE_BATCH_SIZE,
+    ratePerSecond: e.QUEUE_RATE_PER_SECOND,
+    timeBudgetMs,
+  });
+}
+
+/** Start sending right after the response is sent, so order updates feel instant.
+ *  The cron job (/api/cron/send-queue) picks up anything left over. */
+export function kickQueue() {
+  after(async () => {
+    try {
+      await runQueue(20_000);
+    } catch (err) {
+      console.error("[queue] kick failed", err);
+    }
+  });
+}

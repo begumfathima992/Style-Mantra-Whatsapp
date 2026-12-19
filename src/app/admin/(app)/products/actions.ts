@@ -1,0 +1,120 @@
+"use server";
+import { revalidatePath } from "next/cache";
+import { redirect } from "next/navigation";
+import { requireStaff } from "@/lib/auth";
+import { supabaseAdmin } from "@/lib/supabase/admin";
+import { syncProductToCatalog } from "@/lib/catalog";
+import { enqueueBroadcast } from "@/lib/queue/enqueue";
+import { kickQueue } from "@/lib/queue/run";
+import { londonDate } from "@/lib/format";
+import type { Broadcast, Product, Variant } from "@/lib/types";
+import { productInput } from "./schema";
+
+export type SaveState = { error?: string; notice?: string } | null;
+
+export async function saveProduct(_prev: SaveState, formData: FormData): Promise<SaveState> {
+  const { supabase, user } = await requireStaff();
+  let raw: unknown;
+  try {
+    raw = JSON.parse(String(formData.get("payload")));
+  } catch {
+    return { error: "Couldn't read the form. Please try again." };
+  }
+  const parsed = productInput.safeParse(raw);
+  if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Invalid product" };
+  const input = parsed.data;
+  if (input.active && input.images.length === 0) return { error: "Add at least one photo before publishing." };
+
+  const dupes = new Set<string>();
+  for (const v of input.variants) {
+    const key = `${v.size.toLowerCase()}|${v.colour.toLowerCase()}`;
+    if (dupes.has(key)) return { error: `Size ${v.size} ${v.colour} is listed twice.` };
+    dupes.add(key);
+  }
+
+  // ── product row
+  let before: Product | null = null;
+  if (input.id) {
+    const { data } = await supabase.from("products").select("*").eq("id", input.id).single<Product>();
+    before = data;
+    if (!before) return { error: "Product not found" };
+  }
+  const firstPublish = input.active && !before?.published_at;
+  const row = {
+    name: input.name,
+    description: input.description,
+    price_pence: input.price_pence,
+    category: input.category,
+    images: input.images,
+    active: input.active,
+    ...(firstPublish ? { published_at: new Date().toISOString() } : {}),
+  };
+  const { data: saved, error } = input.id
+    ? await supabase.from("products").update(row).eq("id", input.id).select().single<Product>()
+    : await supabase.from("products").insert(row).select().single<Product>();
+  if (error || !saved) return { error: error?.message ?? "Save failed" };
+
+  // ── variants: upsert kept rows, delete removed rows (unless stock is held)
+  const { data: existing } = await supabase.from("variants").select("*").eq("product_id", saved.id);
+  const keepIds = new Set(input.variants.map((v) => v.id).filter(Boolean));
+  for (const old of (existing ?? []) as Variant[]) {
+    if (keepIds.has(old.id)) continue;
+    if (old.reserved > 0) return { error: `Size ${old.size} has items held for unpaid orders, so it can't be removed yet.` };
+    await supabase.from("variants").delete().eq("id", old.id);
+  }
+  for (const v of input.variants) {
+    const held = (existing as Variant[] | null)?.find((e) => e.id === v.id)?.reserved ?? 0;
+    if (v.stock < held) return { error: `Size ${v.size}: stock can't go below ${held} (held for unpaid orders).` };
+    const values = { product_id: saved.id, size: v.size, colour: v.colour, stock: v.stock };
+    const { error: vErr } = v.id
+      ? await supabase.from("variants").update(values).eq("id", v.id)
+      : await supabase.from("variants").insert(values);
+    if (vErr) return { error: `Size ${v.size}: ${vErr.message}` };
+  }
+
+  // ── WhatsApp: catalogue sync, then (first publish only) new-arrival send
+  let notice = "Saved.";
+  if (saved.active || before?.active) {
+    const sync = await syncProductToCatalog(supabaseAdmin(), saved.id);
+    notice += sync.ok ? " Synced to WhatsApp catalogue." : ` Catalogue sync failed: ${sync.error}`;
+  }
+  if (firstPublish && input.send !== "none") {
+    notice += " " + (await scheduleNewArrival(saved.id, input.send, user.id));
+  }
+
+  revalidatePath("/admin/products");
+  revalidatePath(`/p/${saved.code}`);
+  if (!input.id) redirect(`/admin/products/${saved.id}?saved=1`);
+  return { notice };
+}
+
+async function scheduleNewArrival(productId: string, mode: "now" | "combined", userId: string): Promise<string> {
+  const db = supabaseAdmin();
+  const today = londonDate();
+  if (mode === "combined") {
+    const { data: draft } = await db.from("broadcasts").select("*").eq("for_date", today).eq("status", "draft").maybeSingle<Broadcast>();
+    if (draft) {
+      if (!draft.product_ids.includes(productId)) {
+        await db.from("broadcasts").update({ product_ids: [...draft.product_ids, productId] }).eq("id", draft.id);
+      }
+    } else {
+      await db.from("broadcasts").insert({ product_ids: [productId], for_date: today, created_by: userId, status: "draft" });
+    }
+    return "Added to today's combined send — send it from the Sends page.";
+  }
+  const { data: bc, error } = await db
+    .from("broadcasts")
+    .insert({ product_ids: [productId], for_date: today, created_by: userId, status: "queued" })
+    .select()
+    .single<Broadcast>();
+  if (error || !bc) return `Couldn't queue the send: ${error?.message}`;
+  const n = await enqueueBroadcast(db, bc.id);
+  kickQueue();
+  return `New-arrival message queued for ${n} customers.`;
+}
+
+export async function resyncCatalog(productId: string) {
+  await requireStaff();
+  await syncProductToCatalog(supabaseAdmin(), productId);
+  revalidatePath(`/admin/products/${productId}`);
+}

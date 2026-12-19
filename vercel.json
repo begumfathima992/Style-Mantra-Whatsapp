@@ -1,0 +1,7 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "regions": ["lhr1"],
+  "functions": {
+    "src/app/api/cron/send-queue/route.ts": { "maxDuration": 60 }
+  }
+}

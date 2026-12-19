@@ -1,0 +1,37 @@
+{
+  "name": "new_arrival",
+  "language": "en_GB",
+  "category": "MARKETING",
+  "parameter_format": "NAMED",
+  "components": [
+    {
+      "type": "HEADER",
+      "format": "IMAGE",
+      "example": { "header_handle": ["<UPLOAD_HANDLE — scripts/submit-templates.ts fills this in>"] }
+    },
+    {
+      "type": "BODY",
+      "text": "Hi {{name}} ✨ Just arrived at Style Mantra: {{product}} for {{price}}.\n\nTap Shop now to see all the photos and sizes, or tap Reserve and we'll put one aside for you at our Ilford Lane shop.",
+      "example": {
+        "body_text_named_params": [
+          { "param_name": "name", "example": "Aisha" },
+          { "param_name": "product", "example": "Emerald Embroidered Anarkali (SM-101)" },
+          { "param_name": "price", "example": "£65" }
+        ]
+      }
+    },
+    { "type": "FOOTER", "text": "Reply STOP to unsubscribe" },
+    {
+      "type": "BUTTONS",
+      "buttons": [
+        {
+          "type": "URL",
+          "text": "Shop now",
+          "url": "https://stylemantra.co.uk/{{1}}",
+          "example": ["https://stylemantra.co.uk/p/SM-101?ref=wa_new_arrival"]
+        },
+        { "type": "QUICK_REPLY", "text": "Reserve" }
+      ]
+    }
+  ]
+}

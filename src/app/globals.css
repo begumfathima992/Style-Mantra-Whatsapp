@@ -1,0 +1,32 @@
+@import "tailwindcss";
+
+@theme {
+  --color-brand-50: #fdf2f6;
+  --color-brand-100: #fce7ef;
+  --color-brand-500: #b0306a;
+  --color-brand-600: #962456;
+  --color-brand-700: #7a1d46;
+  --color-ink: #1f1a1c;
+  --color-wa: #1f9d55;
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+
+@utility btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: .5rem;
+  border-radius: .75rem; padding: .75rem 1rem; font-size: 1rem; font-weight: 600;
+  transition: all .15s;
+  &:active { transform: scale(.98); }
+  &:disabled { opacity: .5; }
+}
+@utility btn-sm { padding: .5rem .75rem; font-size: .875rem; border-radius: .5rem; }
+
+@layer components {
+  body { @apply bg-white text-ink antialiased; }
+  .btn-primary { @apply btn bg-brand-600 text-white hover:bg-brand-700; }
+  .btn-wa { @apply btn bg-wa text-white hover:brightness-95; }
+  .btn-ghost { @apply btn border border-gray-300 bg-white text-ink hover:bg-gray-50; }
+  .input { @apply w-full rounded-lg border border-gray-300 px-3 py-2.5 text-base focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-100; }
+  .label { @apply mb-1 block text-sm font-medium text-gray-700; }
+  .card { @apply rounded-2xl border border-gray-200 bg-white p-4; }
+  .badge { @apply inline-block rounded-full px-2 py-0.5 text-xs font-semibold; }
+}
