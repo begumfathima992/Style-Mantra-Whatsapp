@@ -4,7 +4,8 @@ import { requireStaff } from "@/lib/auth";
 import { formatDateTime } from "@/lib/format";
 import type { ProductWithVariants } from "@/lib/types";
 import { ProductForm } from "../ProductForm";
-import { resyncCatalog } from "../actions";
+import { resyncCatalog, sendTestToMe } from "../actions";
+import { TestSendButton } from "./TestSendButton";
 
 export default async function EditProductPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
@@ -39,6 +40,13 @@ export default async function EditProductPage({ params }: { params: Promise<{ id
           </form>
         )}
       </div>
+      {product.active && product.images.length > 0 && (
+        <div className="card text-sm">
+          <p className="font-medium">WhatsApp new-arrival message</p>
+          <p className="text-gray-600">Sends this product&apos;s new-arrival message to your own number now, ignoring quiet hours. Customers aren&apos;t messaged.</p>
+          <TestSendButton action={sendTestToMe.bind(null, product.id)} />
+        </div>
+      )}
       <ProductForm product={product} />
     </div>
   );

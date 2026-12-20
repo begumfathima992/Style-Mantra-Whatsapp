@@ -24,6 +24,8 @@ const serverSchema = z.object({
   WHATSAPP_MODE: z.enum(["live", "mock"]).default("live"),
   // Meta template name for the new-arrival message (approved in WhatsApp Manager, language above).
   WA_TEMPLATE_NEW_ARRIVAL: z.string().regex(/^[a-z0-9_]+$/).default("new_arrival"),
+  // Number for the admin "Send test to my number" button (E.164; must be an opted-in customer).
+  WA_TEST_RECIPIENT: z.string().default(""),
   CRON_SECRET: z.string().default(""),
   QUEUE_BATCH_SIZE: z.coerce.number().int().min(1).max(1000).default(200),
   QUEUE_RATE_PER_SECOND: z.coerce.number().min(0.1).max(80).default(20),

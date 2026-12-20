@@ -6,6 +6,10 @@ import { supabaseAdmin } from "@/lib/supabase/admin";
 import { syncProductToCatalog } from "@/lib/catalog";
 import { enqueueBroadcast } from "@/lib/queue/enqueue";
 import { kickQueue } from "@/lib/queue/run";
+import { isQuietHours } from "@/lib/queue/process";
+import { env } from "@/lib/env";
+import { whatsapp, WhatsAppApiError } from "@/lib/whatsapp";
+import { sendNewArrivalTest, TestSendError } from "@/lib/whatsapp/test-send";
 import { londonDate } from "@/lib/format";
 import type { Broadcast, Product, Variant } from "@/lib/types";
 import { productInput } from "./schema";
@@ -110,7 +114,30 @@ async function scheduleNewArrival(productId: string, mode: "now" | "combined", u
   if (error || !bc) return `Couldn't queue the send: ${error?.message}`;
   const n = await enqueueBroadcast(db, bc.id);
   kickQueue();
-  return `New-arrival message queued for ${n} customers.`;
+  return isQuietHours(new Date())
+    ? `New-arrival message queued for ${n} customers. It's quiet hours (9pm–9am), so it goes out at 9am. Use "Send test to my number" to check it now.`
+    : `New-arrival message queued for ${n} customers. Sending now.`;
+}
+
+/** Admin: send this product's new_arrival to WA_TEST_RECIPIENT right now (no queue, no quiet hours). */
+export async function sendTestToMe(productId: string, _prev: SaveState): Promise<SaveState> {
+  await requireStaff();
+  const e = env();
+  if (!e.WA_TEST_RECIPIENT) return { error: "Set WA_TEST_RECIPIENT (your WhatsApp number) in the server environment first." };
+  try {
+    const res = await sendNewArrivalTest(supabaseAdmin(), whatsapp(), {
+      phone: e.WA_TEST_RECIPIENT,
+      product: { id: productId },
+      template: e.WA_TEMPLATE_NEW_ARRIVAL,
+      language: e.WA_TEMPLATE_LANGUAGE,
+    });
+    return { notice: `Test sent to ${res.request.to}: Meta ${res.messageStatus ?? "accepted"} (${res.messageId}).` };
+  } catch (err) {
+    if (err instanceof TestSendError) return { error: err.message };
+    if (err instanceof WhatsAppApiError) return { error: `Meta refused it: ${err.message}` };
+    console.error("[sendTestToMe]", err);
+    return { error: "Test send failed. Check the server logs." };
+  }
 }
 
 export async function resyncCatalog(productId: string) {
