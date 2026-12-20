@@ -5,7 +5,7 @@ import { requireStaff } from "@/lib/auth";
 import { supabaseAdmin } from "@/lib/supabase/admin";
 import { syncProductToCatalog } from "@/lib/catalog";
 import { enqueueBroadcast } from "@/lib/queue/enqueue";
-import { kickQueue } from "@/lib/queue/run";
+import { kickQueue, runQueue } from "@/lib/queue/run";
 import { isQuietHours } from "@/lib/queue/process";
 import { env } from "@/lib/env";
 import { whatsapp, WhatsAppApiError } from "@/lib/whatsapp";
@@ -144,4 +144,46 @@ export async function resyncCatalog(productId: string) {
   await requireStaff();
   await syncProductToCatalog(supabaseAdmin(), productId);
   revalidatePath(`/admin/products/${productId}`);
+}
+
+/**
+ * Owner only: send this product's new-arrival message to customers right now, outside quiet
+ * hours. Uses its queued messages if there are any; otherwise queues them first. Refuses if
+ * customers were already sent this product, so nobody gets it twice.
+ */
+export async function sendToCustomersNow(productId: string, _prev: SaveState): Promise<SaveState> {
+  const { user } = await requireStaff({ role: "owner" });
+  const db = supabaseAdmin();
+  const { data: product } = await db.from("products").select("id, code, active, images").eq("id", productId).single<Product>();
+  if (!product?.active || product.images.length === 0) return { error: "Publish the product with a photo first." };
+
+  const jobsFor = async () => {
+    const { data: bcs } = await db.from("broadcasts").select("id").contains("product_ids", [productId]);
+    const ids = (bcs ?? []).map((b) => b.id);
+    if (ids.length === 0) return [];
+    const { data } = await db.from("message_queue").select("id, status").in("broadcast_id", ids).eq("template", "new_arrival");
+    return (data ?? []) as { id: string; status: string }[];
+  };
+
+  let jobs = await jobsFor();
+  if (!jobs.some((j) => j.status === "queued")) {
+    if (jobs.some((j) => j.status === "sent")) return { error: `${product.code} was already sent to customers.` };
+    const { data: bc, error } = await db
+      .from("broadcasts")
+      .insert({ product_ids: [productId], for_date: londonDate(), created_by: user.id, status: "queued" })
+      .select()
+      .single<Broadcast>();
+    if (error || !bc) return { error: `Couldn't queue the send: ${error?.message}` };
+    await enqueueBroadcast(db, bc.id);
+    jobs = await jobsFor();
+  }
+  const queued = jobs.filter((j) => j.status === "queued").map((j) => j.id);
+  if (queued.length === 0) return { error: "No opted-in customers to send to." };
+
+  const r = await runQueue(50_000, { jobIds: queued });
+  revalidatePath("/admin/broadcasts");
+  const parts = [`${r.sent} sent`, r.skipped && `${r.skipped} skipped (opted out)`, r.retried && `${r.retried} will retry`, r.failed && `${r.failed} failed`].filter(Boolean);
+  return r.sent || r.skipped || r.retried || r.failed
+    ? { notice: `${product.code} to customers: ${parts.join(", ")}. Details on the Sends page.` }
+    : { error: "Nothing was sent: those messages are already being sent." };
 }

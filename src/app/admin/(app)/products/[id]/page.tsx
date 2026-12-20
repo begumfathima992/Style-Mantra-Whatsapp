@@ -4,16 +4,20 @@ import { requireStaff } from "@/lib/auth";
 import { formatDateTime } from "@/lib/format";
 import type { ProductWithVariants } from "@/lib/types";
 import { ProductForm } from "../ProductForm";
-import { resyncCatalog, sendTestToMe } from "../actions";
-import { TestSendButton } from "./TestSendButton";
+import { resyncCatalog, sendTestToMe, sendToCustomersNow } from "../actions";
+import { WhatsAppActions } from "./WhatsAppActions";
 
 export default async function EditProductPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  const { supabase } = await requireStaff();
+  const { supabase, staff } = await requireStaff();
   const { data } = await supabase.from("products").select("*, variants(*)").eq("id", id).maybeSingle();
   if (!data) notFound();
   const product = data as ProductWithVariants;
   product.variants.sort((a, b) => a.size.localeCompare(b.size, "en", { numeric: true }));
+  const canMessage = product.active && product.images.length > 0;
+  const { count: customerCount } = canMessage
+    ? await supabase.from("customers").select("id", { count: "exact", head: true }).eq("opted_in", true).is("opted_out_at", null)
+    : { count: 0 };
 
   return (
     <div className="space-y-4">
@@ -40,14 +44,15 @@ export default async function EditProductPage({ params }: { params: Promise<{ id
           </form>
         )}
       </div>
-      {product.active && product.images.length > 0 && (
-        <div className="card text-sm">
-          <p className="font-medium">WhatsApp new-arrival message</p>
-          <p className="text-gray-600">Sends this product&apos;s new-arrival message to your own number now, ignoring quiet hours. Customers aren&apos;t messaged.</p>
-          <TestSendButton action={sendTestToMe.bind(null, product.id)} />
-        </div>
-      )}
       <ProductForm product={product} />
+      {canMessage && (
+        <WhatsAppActions
+          code={product.code}
+          sendTest={sendTestToMe.bind(null, product.id)}
+          sendNow={staff.role === "owner" ? sendToCustomersNow.bind(null, product.id) : undefined}
+          customerCount={customerCount ?? 0}
+        />
+      )}
     </div>
   );
 }

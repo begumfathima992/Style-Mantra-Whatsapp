@@ -4,12 +4,14 @@ import { env } from "../env";
 import { supabaseAdmin } from "../supabase/admin";
 import { whatsapp } from "../whatsapp";
 import { processQueue } from "./process";
-import { SupabaseQueueRepo } from "./repo";
+import { SupabaseJobIdsRepo, SupabaseQueueRepo } from "./repo";
 
-export function runQueue(timeBudgetMs = 50_000) {
+export function runQueue(timeBudgetMs = 50_000, scope?: { jobIds: string[] }) {
   const e = env();
   return processQueue({
-    repo: new SupabaseQueueRepo(supabaseAdmin()),
+    // scope = owner "send now": only these jobs, quiet hours ignored. Otherwise the normal queue.
+    repo: scope ? new SupabaseJobIdsRepo(supabaseAdmin(), scope.jobIds) : new SupabaseQueueRepo(supabaseAdmin()),
+    ignoreQuietHours: !!scope,
     client: whatsapp(),
     language: e.WA_TEMPLATE_LANGUAGE,
     templateNames: { new_arrival: e.WA_TEMPLATE_NEW_ARRIVAL },

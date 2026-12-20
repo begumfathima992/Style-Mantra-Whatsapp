@@ -16,6 +16,8 @@ export interface ProcessOptions {
   repo: QueueRepo;
   client: WhatsAppClient;
   language: string;
+  /** Owner "send now": also claim marketing during quiet hours (only use with a scoped repo). */
+  ignoreQuietHours?: boolean;
   /** Meta template name per message type, from env (e.g. new_arrival -> WA_TEMPLATE_NEW_ARRIVAL). */
   templateNames?: Partial<Record<TemplateName, string>>;
   batchSize: number;
@@ -66,7 +68,7 @@ export async function processQueue(opts: ProcessOptions): Promise<ProcessResult>
   let processed = 0;
 
   while (processed < opts.batchSize && now().getTime() - started < budget) {
-    const jobs = await opts.repo.claim(Math.min(CHUNK, opts.batchSize - processed), !isQuietHours(now()));
+    const jobs = await opts.repo.claim(Math.min(CHUNK, opts.batchSize - processed), opts.ignoreQuietHours || !isQuietHours(now()));
     if (jobs.length === 0) break;
 
     for (const job of jobs) {

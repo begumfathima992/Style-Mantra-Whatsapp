@@ -43,6 +43,19 @@ const newArrival = (over: Partial<MessageJob> = {}) =>
   });
 
 describe("processQueue", () => {
+  it("owner send-now (ignoreQuietHours) sends marketing at 22:30; the normal worker holds it", async () => {
+    const LATE = () => new Date("2026-12-14T22:30:00Z"); // 22:30 London
+    const held = new MemoryRepo([newArrival()], [customer({ opted_in: true })]);
+    await processQueue({ ...base, now: LATE, repo: held, client: new MockWhatsAppClient(false) });
+    expect(held.claims[0]?.includeMarketing).toBe(false);
+    expect(held.sent).toHaveLength(0);
+
+    const now = new MemoryRepo([newArrival()], [customer({ opted_in: true })]);
+    const res = await processQueue({ ...base, now: LATE, repo: now, client: new MockWhatsAppClient(false), ignoreQuietHours: true });
+    expect(now.claims[0]?.includeMarketing).toBe(true);
+    expect(res.sent).toBe(1);
+  });
+
   it("sends new_arrival under the Meta template name from config, with our components", async () => {
     const repo = new MemoryRepo([newArrival(), job()], [customer({ opted_in: true })]);
     const client = new MockWhatsAppClient(false);

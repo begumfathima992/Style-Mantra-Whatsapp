@@ -57,3 +57,37 @@ export class SupabaseQueueRepo implements QueueRepo {
     if (error) throw error;
   }
 }
+
+/**
+ * Claims only the given queued jobs (e.g. one product's new-arrival send), so an owner can send
+ * them immediately without releasing anything else in the queue. Each claim is guarded on
+ * status = 'queued' and the current attempt count, so a concurrent worker can't double-send.
+ */
+export class SupabaseJobIdsRepo extends SupabaseQueueRepo {
+  private remaining: string[];
+  constructor(private readonly scopedDb: Db, jobIds: string[]) {
+    super(scopedDb);
+    this.remaining = [...jobIds];
+  }
+
+  override async claim(limit: number) {
+    const ids = this.remaining.splice(0, limit);
+    if (ids.length === 0) return [];
+    const { data, error } = await this.scopedDb.from("message_queue").select("*").in("id", ids).eq("status", "queued");
+    if (error) throw error;
+    const claimed: MessageJob[] = [];
+    for (const job of (data ?? []) as MessageJob[]) {
+      const { data: row, error: uErr } = await this.scopedDb
+        .from("message_queue")
+        .update({ status: "sending", locked_at: new Date().toISOString(), attempts: job.attempts + 1 })
+        .eq("id", job.id)
+        .eq("status", "queued")
+        .eq("attempts", job.attempts)
+        .select()
+        .maybeSingle();
+      if (uErr) throw uErr;
+      if (row) claimed.push(row as MessageJob);
+    }
+    return claimed;
+  }
+}
