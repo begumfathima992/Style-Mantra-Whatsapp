@@ -69,3 +69,23 @@ export async function importCustomers(_prev: ImportState, formData: FormData): P
     ].filter(Boolean) as string[],
   };
 }
+
+/**
+ * Unsubscribe (any staff) or re-subscribe (owner only, when the customer asked) a customer.
+ * Unsubscribing mirrors a WhatsApp STOP: opted out, and anything still queued is skipped.
+ */
+export async function setSubscribed(customerId: string, subscribe: boolean) {
+  const { staff } = await requireStaff();
+  const db = supabaseAdmin();
+  if (subscribe) {
+    if (staff.role !== "owner") return;
+    await db
+      .from("customers")
+      .update({ opted_in: true, opted_out_at: null, opted_in_at: new Date().toISOString(), opt_in_source: "re-subscribed by owner", opt_in_wording: "Owner re-subscribed the customer at their request" })
+      .eq("id", customerId);
+  } else {
+    await db.from("customers").update({ opted_in: false, opted_out_at: new Date().toISOString() }).eq("id", customerId);
+    await db.from("message_queue").update({ status: "skipped", last_error: "opted_out" }).eq("customer_id", customerId).eq("status", "queued");
+  }
+  revalidatePath("/admin/customers");
+}

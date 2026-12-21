@@ -31,6 +31,11 @@ supabase/.branches
 # one-off local scripts (test data helpers)
 scripts/.tmp
 
+# customer data / spreadsheets (personal data: never commit)
+*.xlsx
+*.xls
+*.csv
+
 # OS / editor
 .DS_Store
 *.pem

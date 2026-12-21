@@ -5,7 +5,8 @@ import { requireStaff } from "@/lib/auth";
 import { supabaseAdmin } from "@/lib/supabase/admin";
 import { syncProductToCatalog } from "@/lib/catalog";
 import { enqueueBroadcast } from "@/lib/queue/enqueue";
-import { kickQueue, runQueue } from "@/lib/queue/run";
+import { allowedRecipients, kickQueue, runQueue } from "@/lib/queue/run";
+import { enqueueNextBatch, productBatchStats } from "@/lib/queue/batches";
 import { isQuietHours } from "@/lib/queue/process";
 import { env } from "@/lib/env";
 import { whatsapp, WhatsAppApiError } from "@/lib/whatsapp";
@@ -147,43 +148,31 @@ export async function resyncCatalog(productId: string) {
 }
 
 /**
- * Owner only: send this product's new-arrival message to customers right now, outside quiet
- * hours. Uses its queued messages if there are any; otherwise queues them first. Refuses if
- * customers were already sent this product, so nobody gets it twice.
+ * Owner only: "Send to all customers" in batches. Queues the next 100 opted-in customers who
+ * haven't had this product and, outside quiet hours, sends them straight away (respecting test
+ * mode and the daily Meta limit). During quiet hours they wait for 9am.
  */
-export async function sendToCustomersNow(productId: string, _prev: SaveState): Promise<SaveState> {
+export async function sendNextBatch(productId: string, _prev: SaveState): Promise<SaveState> {
   const { user } = await requireStaff({ role: "owner" });
   const db = supabaseAdmin();
-  const { data: product } = await db.from("products").select("id, code, active, images").eq("id", productId).single<Product>();
-  if (!product?.active || product.images.length === 0) return { error: "Publish the product with a photo first." };
-
-  const jobsFor = async () => {
-    const { data: bcs } = await db.from("broadcasts").select("id").contains("product_ids", [productId]);
-    const ids = (bcs ?? []).map((b) => b.id);
-    if (ids.length === 0) return [];
-    const { data } = await db.from("message_queue").select("id, status").in("broadcast_id", ids).eq("template", "new_arrival");
-    return (data ?? []) as { id: string; status: string }[];
-  };
-
-  let jobs = await jobsFor();
-  if (!jobs.some((j) => j.status === "queued")) {
-    if (jobs.some((j) => j.status === "sent")) return { error: `${product.code} was already sent to customers.` };
-    const { data: bc, error } = await db
-      .from("broadcasts")
-      .insert({ product_ids: [productId], for_date: londonDate(), created_by: user.id, status: "queued" })
-      .select()
-      .single<Broadcast>();
-    if (error || !bc) return { error: `Couldn't queue the send: ${error?.message}` };
-    await enqueueBroadcast(db, bc.id);
-    jobs = await jobsFor();
+  try {
+    const { jobIds } = await enqueueNextBatch(db, productId, user.id, 100);
+    if (jobIds.length === 0) return { error: "Everyone opted in has already had this product (or it's waiting to send)." };
+    const quiet = isQuietHours(new Date());
+    const r = quiet ? null : await runQueue(50_000, { jobIds });
+    const stats = await productBatchStats(db, productId);
+    revalidatePath(`/admin/products/${productId}`);
+    revalidatePath("/admin/broadcasts");
+    const done = r
+      ? [`${r.sent} sent`, r.skipped && `${r.skipped} skipped${allowedRecipients(env()) ? " (test mode)" : ""}`, r.retried && `${r.retried} will retry`, r.failed && `${r.failed} failed`]
+          .filter(Boolean).join(", ")
+      : "queued; it's quiet hours (9pm–9am), so they go out at 9am";
+    const waiting = r ? jobIds.length - r.sent - r.skipped - r.failed : 0;
+    return {
+      notice: `Batch of ${jobIds.length}: ${done}.${waiting > 0 ? ` ${waiting} still waiting (daily limit or retry).` : ""} ${stats.remaining} customers left who haven't had it.`,
+    };
+  } catch (err) {
+    console.error("[sendNextBatch]", err);
+    return { error: (err as Error).message };
   }
-  const queued = jobs.filter((j) => j.status === "queued").map((j) => j.id);
-  if (queued.length === 0) return { error: "No opted-in customers to send to." };
-
-  const r = await runQueue(50_000, { jobIds: queued });
-  revalidatePath("/admin/broadcasts");
-  const parts = [`${r.sent} sent`, r.skipped && `${r.skipped} skipped (opted out)`, r.retried && `${r.retried} will retry`, r.failed && `${r.failed} failed`].filter(Boolean);
-  return r.sent || r.skipped || r.retried || r.failed
-    ? { notice: `${product.code} to customers: ${parts.join(", ")}. Details on the Sends page.` }
-    : { error: "Nothing was sent: those messages are already being sent." };
 }

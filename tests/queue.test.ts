@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { backoffMs, blockReason, isQuietHours, processQueue, type QueueRepo } from "@/lib/queue/process";
+import { backoffMs, blockReason, isQuietHours, processQueue, TEST_MODE_SKIP, type QueueRepo } from "@/lib/queue/process";
 import { MockWhatsAppClient, WhatsAppApiError, type SendTemplateInput, type WhatsAppClient } from "@/lib/whatsapp/client";
 import type { Customer, MessageJob } from "@/lib/types";
 import { customer, job } from "./helpers";
@@ -29,6 +29,10 @@ class MemoryRepo implements QueueRepo {
   async markSkipped(j: MessageJob, reason: string) {
     this.skipped.push({ id: j.id, reason });
   }
+  sentLast24h = 0;
+  async recipientsSentSince() {
+    return this.sentLast24h;
+  }
 }
 
 const NOON = new Date("2026-12-14T12:00:00Z"); // 12:00 in London (GMT)
@@ -43,6 +47,40 @@ const newArrival = (over: Partial<MessageJob> = {}) =>
   });
 
 describe("processQueue", () => {
+  it("TEST MODE: only allowed numbers are messaged; everyone else is skipped, never sent", async () => {
+    const real = customer({ id: "c2", phone_e164: "+447700900999" });
+    const repo = new MemoryRepo(
+      [newArrival({ id: "j1", customer_id: "c1" }), newArrival({ id: "j2", customer_id: "c2" }), job({ id: "j3", customer_id: "c2" })],
+      [customer(), real],
+    );
+    const client = new MockWhatsAppClient(false);
+    const res = await processQueue({ ...base, repo, client, allowedRecipients: new Set(["+447700900123"]) });
+    expect(client.sent.map((s) => (s.payload as SendTemplateInput).to)).toEqual(["+447700900123"]);
+    expect(repo.skipped).toEqual([{ id: "j2", reason: TEST_MODE_SKIP }, { id: "j3", reason: TEST_MODE_SKIP }]);
+    expect(res).toMatchObject({ sent: 1, skipped: 2 });
+  });
+
+  it("daily limit: stops claiming marketing at the Meta tier cap, utility still goes", async () => {
+    const people = Array.from({ length: 5 }, (_, i) => customer({ id: `c${i}`, phone_e164: `+44770090010${i}` }));
+    const repo = new MemoryRepo([...people.map((p, i) => newArrival({ id: `m${i}`, customer_id: p.id })), job({ id: "u1", customer_id: "c0" })], people);
+    repo.sentLast24h = 247; // 3 left of 250
+    const client = new MockWhatsAppClient(false);
+    const res = await processQueue({ ...base, repo, client, dailyLimit: 250 });
+    const sent = client.sent.map((s) => (s.payload as SendTemplateInput).template);
+    expect(sent.filter((t) => t === "new_arrival")).toHaveLength(3);
+    expect(sent).toContain("order_ready_v2");
+    expect(res.sent).toBe(4);
+    expect(repo.queue.map((j) => j.id)).toEqual(["m3", "m4"]); // left for tomorrow
+  });
+
+  it("daily limit reached: no marketing claimed at all", async () => {
+    const repo = new MemoryRepo([newArrival()], [customer()]);
+    repo.sentLast24h = 250;
+    await processQueue({ ...base, repo, client: new MockWhatsAppClient(false), dailyLimit: 250 });
+    expect(repo.claims[0]?.includeMarketing).toBe(false);
+    expect(repo.queue).toHaveLength(1);
+  });
+
   it("owner send-now (ignoreQuietHours) sends marketing at 22:30; the normal worker holds it", async () => {
     const LATE = () => new Date("2026-12-14T22:30:00Z"); // 22:30 London
     const held = new MemoryRepo([newArrival()], [customer({ opted_in: true })]);

@@ -10,7 +10,12 @@ export interface QueueRepo {
   /** retryAt = null -> permanently failed */
   markFailed(job: MessageJob, error: string, retryAt: Date | null): Promise<void>;
   markSkipped(job: MessageJob, reason: string): Promise<void>;
+  /** Distinct customers sent any template since `since` (Meta's rolling 24h tier limit). */
+  recipientsSentSince?(since: Date): Promise<number>;
 }
+
+/** Skip reason for jobs blocked by test mode. Batches treat these as "done" for that product. */
+export const TEST_MODE_SKIP = "test_mode: not a test recipient";
 
 export interface ProcessOptions {
   repo: QueueRepo;
@@ -18,6 +23,13 @@ export interface ProcessOptions {
   language: string;
   /** Owner "send now": also claim marketing during quiet hours (only use with a scoped repo). */
   ignoreQuietHours?: boolean;
+  /**
+   * TEST MODE: only these E.164 numbers may receive anything; every other job is skipped
+   * (never sent). null/undefined = live. Set from WA_SEND_MODE / WA_TEST_RECIPIENT(S).
+   */
+  allowedRecipients?: Set<string> | null;
+  /** Max distinct customers messaged per rolling 24h (Meta tier). Marketing stops at the cap. */
+  dailyLimit?: number;
   /** Meta template name per message type, from env (e.g. new_arrival -> WA_TEMPLATE_NEW_ARRIVAL). */
   templateNames?: Partial<Record<TemplateName, string>>;
   batchSize: number;
@@ -66,15 +78,29 @@ export async function processQueue(opts: ProcessOptions): Promise<ProcessResult>
   const budget = opts.timeBudgetMs ?? 50_000;
   const result: ProcessResult = { sent: 0, failed: 0, retried: 0, skipped: 0 };
   let processed = 0;
+  // Meta tier: distinct customers per rolling 24h. Utility (order updates) always goes;
+  // marketing is only claimed while we're under the cap, and never more than what's left.
+  let capLeft = Infinity;
+  if (opts.dailyLimit !== undefined) {
+    const used = (await opts.repo.recipientsSentSince?.(new Date(now().getTime() - 24 * 3600_000))) ?? 0;
+    capLeft = Math.max(0, opts.dailyLimit - used);
+  }
 
   while (processed < opts.batchSize && now().getTime() - started < budget) {
-    const jobs = await opts.repo.claim(Math.min(CHUNK, opts.batchSize - processed), opts.ignoreQuietHours || !isQuietHours(now()));
+    const marketingOk = (opts.ignoreQuietHours || !isQuietHours(now())) && capLeft > 0;
+    const want = Math.min(CHUNK, opts.batchSize - processed, marketingOk ? capLeft : CHUNK);
+    const jobs = await opts.repo.claim(want, marketingOk);
     if (jobs.length === 0) break;
 
     for (const job of jobs) {
       processed++;
       // Re-check consent at send time: a STOP may have arrived after queueing.
       const customer = await opts.repo.getCustomer(job.customer_id);
+      if (opts.allowedRecipients && customer && !opts.allowedRecipients.has(customer.phone_e164)) {
+        await opts.repo.markSkipped(job, TEST_MODE_SKIP);
+        result.skipped++;
+        continue;
+      }
       const blocked = blockReason(customer, job.kind);
       if (blocked) {
         await opts.repo.markSkipped(job, blocked);
@@ -100,6 +126,7 @@ export async function processQueue(opts: ProcessOptions): Promise<ProcessResult>
         });
         await opts.repo.markSent(job, messageId);
         result.sent++;
+        if (job.kind === "marketing") capLeft--;
       } catch (e) {
         const err = e instanceof WhatsAppApiError ? e : new WhatsAppApiError(String((e as Error)?.message ?? e), 0, null, true);
         const canRetry = err.retryable && job.attempts < job.max_attempts;

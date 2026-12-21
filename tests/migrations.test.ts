@@ -18,11 +18,12 @@ const sources = files.map((f) => ({ file: f, sql: readFileSync(path.join(dir, f)
 const code = sources.map((s) => ({ ...s, code: strip(s.sql) }));
 
 describe("migrations stay inside style_mantra", () => {
-  it("has the init + grants + storage upload grant migrations", () => {
+  it("has exactly the expected migrations", () => {
     expect(files).toEqual([
       "20261218000000_style_mantra_init.sql",
       "20261218000100_style_mantra_grants.sql",
       "20261218000200_style_mantra_storage_upload_grant.sql",
+      "20261221000000_style_mantra_customer_details.sql",
     ]);
   });
 

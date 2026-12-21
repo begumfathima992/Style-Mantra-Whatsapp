@@ -4,7 +4,10 @@ import { requireStaff } from "@/lib/auth";
 import { formatDateTime } from "@/lib/format";
 import type { ProductWithVariants } from "@/lib/types";
 import { ProductForm } from "../ProductForm";
-import { resyncCatalog, sendTestToMe, sendToCustomersNow } from "../actions";
+import { resyncCatalog, sendNextBatch, sendTestToMe } from "../actions";
+import { productBatchStats } from "@/lib/queue/batches";
+import { supabaseAdmin } from "@/lib/supabase/admin";
+import { env } from "@/lib/env";
 import { WhatsAppActions } from "./WhatsAppActions";
 
 export default async function EditProductPage({ params }: { params: Promise<{ id: string }> }) {
@@ -15,9 +18,7 @@ export default async function EditProductPage({ params }: { params: Promise<{ id
   const product = data as ProductWithVariants;
   product.variants.sort((a, b) => a.size.localeCompare(b.size, "en", { numeric: true }));
   const canMessage = product.active && product.images.length > 0;
-  const { count: customerCount } = canMessage
-    ? await supabase.from("customers").select("id", { count: "exact", head: true }).eq("opted_in", true).is("opted_out_at", null)
-    : { count: 0 };
+  const stats = canMessage ? await productBatchStats(supabaseAdmin(), product.id) : null;
 
   return (
     <div className="space-y-4">
@@ -45,12 +46,13 @@ export default async function EditProductPage({ params }: { params: Promise<{ id
         )}
       </div>
       <ProductForm product={product} />
-      {canMessage && (
+      {canMessage && stats && (
         <WhatsAppActions
           code={product.code}
           sendTest={sendTestToMe.bind(null, product.id)}
-          sendNow={staff.role === "owner" ? sendToCustomersNow.bind(null, product.id) : undefined}
-          customerCount={customerCount ?? 0}
+          sendBatch={staff.role === "owner" ? sendNextBatch.bind(null, product.id) : undefined}
+          stats={stats}
+          testMode={env().WA_SEND_MODE === "test"}
         />
       )}
     </div>

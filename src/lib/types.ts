@@ -45,6 +45,9 @@ export interface Customer {
   opt_in_source: string | null;
   opted_out_at: string | null;
   created_at: string;
+  email?: string | null;
+  description?: string | null;
+  demand?: string | null;
 }
 
 export interface OrderItem {

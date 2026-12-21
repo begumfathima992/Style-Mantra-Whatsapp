@@ -47,6 +47,17 @@ export class SupabaseQueueRepo implements QueueRepo {
     }
   }
 
+  async recipientsSentSince(since: Date) {
+    const { data, error } = await this.db
+      .from("message_queue")
+      .select("customer_id")
+      .eq("status", "sent")
+      .gte("sent_at", since.toISOString())
+      .limit(100_000);
+    if (error) throw error;
+    return new Set((data ?? []).map((r) => r.customer_id as string)).size;
+  }
+
   async markSkipped(job: MessageJob, reason: string) {
     await this.must(this.db.from("message_queue").update({ status: "skipped", locked_at: null, last_error: reason }).eq("id", job.id));
     await this.must(this.db.from("message_log").insert({ customer_id: job.customer_id, template: job.template, status: "skipped", error: reason, job_id: job.id }));
@@ -70,7 +81,8 @@ export class SupabaseJobIdsRepo extends SupabaseQueueRepo {
     this.remaining = [...jobIds];
   }
 
-  override async claim(limit: number) {
+  override async claim(limit: number, includeMarketing: boolean) {
+    if (!includeMarketing) return []; // scoped sends are new-arrival (marketing) jobs
     const ids = this.remaining.splice(0, limit);
     if (ids.length === 0) return [];
     const { data, error } = await this.scopedDb.from("message_queue").select("*").in("id", ids).eq("status", "queued");

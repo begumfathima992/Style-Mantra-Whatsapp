@@ -205,6 +205,19 @@ npm run wa:test -- +447700900123 --dry-run   # show the exact request, send noth
 npm run wa:test -- +447700900123 SM-107      # send it (product optional: defaults to the latest published one)
 ```
 
+### Customer list import, test mode and daily limit
+
+```bash
+npm run customers:import -- "customer contacts.xlsx"            # dry run: summary only
+npm run customers:import -- "customer contacts.xlsx" --commit   # write (needs migration 20261221000000 first)
+```
+Columns `CUSTOMER NAME`, `PHONE` (required), `EMAIL`, `DESCRIPTION`, `DEMAND`. UK numbers are normalised to +44 (Excel's lost leading 0 is restored); landlines, blanks and unclear numbers are skipped and reported by row (numbers masked). Anyone who replied STOP stays opted out. Spreadsheets/CSVs are git-ignored: never commit customer data.
+
+- **`WA_SEND_MODE=test`** (the default): the queue only messages `WA_TEST_RECIPIENT` / `WA_TEST_RECIPIENTS`; every other customer's message is *skipped*, never sent. Set `live` only on a real WhatsApp number.
+- **`WA_DAILY_LIMIT`** (default 250): Meta's tier, distinct customers per rolling 24h. Marketing stops at the cap and continues the next day; order updates always go. `QUEUE_RATE_PER_SECOND` defaults to 5.
+- **Product page → "Send to all customers"** (owner): queues the next 100 opted-in customers who haven't had that product and sends them (outside 9pm–9am). Shows how many are left; click again for the next 100.
+- **Customers page**: totals, search (name, phone, email, notes), Unsubscribe (staff) / Re-subscribe (owner). WhatsApp STOP/UNSUBSCRIBE replies opt people out automatically.
+
 Approval usually takes minutes to a day. If Meta re-categorises a utility template as marketing, reword it to be purely transactional. The site domain is fixed in the `new_arrival` button URL, so submit after you know your production domain. If you change it, submit a new version.
 
 "Reserve" taps arrive as inbound messages with payload `RESERVE:SM-101` and show in the Business app. Staff handle them like any chat.
