@@ -20,7 +20,6 @@ export function ProductForm({ product }: { product?: ProductWithVariants }) {
   const [category, setCategory] = useState(product?.category ?? "everyday");
   const [images, setImages] = useState<string[]>(product?.images ?? []);
   const [active, setActive] = useState(product?.active ?? false);
-  const [send, setSend] = useState<"now" | "combined" | "none">("combined");
   const [variants, setVariants] = useState<VariantRow[]>(
     product?.variants.map((v) => ({ id: v.id, size: v.size, colour: v.colour, stock: String(v.stock), reserved: v.reserved })) ?? [
       { size: "M", colour: "", stock: "1", reserved: 0 },
@@ -68,7 +67,6 @@ export function ProductForm({ product }: { product?: ProductWithVariants }) {
     category,
     images,
     active,
-    send,
     variants: variants.map((v) => ({ id: v.id, size: v.size, colour: v.colour, stock: Number(v.stock || 0) })),
   });
 
@@ -171,20 +169,9 @@ export function ProductForm({ product }: { product?: ProductWithVariants }) {
           </span>
         </label>
         {firstPublish && (
-          <fieldset className="space-y-2 rounded-xl bg-brand-50 p-3">
-            <legend className="sr-only">Send to customers</legend>
-            <p className="text-sm font-semibold">Send to customers on WhatsApp?</p>
-            {([
-              ["combined", "Add to today's combined send", "One message for everything added today. You press send on the Sends page."],
-              ["now", "Send now", "New-arrival message to all opted-in customers straight away."],
-              ["none", "Don't send", "Just publish quietly."],
-            ] as const).map(([value, label, hint]) => (
-              <label key={value} className="flex gap-2">
-                <input type="radio" name="send_choice" className="mt-1 accent-brand-600" checked={send === value} onChange={() => setSend(value)} />
-                <span className="text-sm"><span className="font-medium">{label}</span><span className="block text-gray-600">{hint}</span></span>
-              </label>
-            ))}
-          </fieldset>
+          <p className="rounded-xl bg-brand-50 p-3 text-sm text-gray-700">
+            Publishing doesn&apos;t message anyone. After you publish, send it to customers from the WhatsApp box below, 100 at a time.
+          </p>
         )}
       </section>
 

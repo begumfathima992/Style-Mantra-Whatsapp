@@ -4,7 +4,6 @@ import { formatDateTime, formatPence } from "@/lib/format";
 import { newArrivalParams } from "@/lib/messages";
 import type { Broadcast, Product } from "@/lib/types";
 import { cancelBroadcast, removeFromBroadcast } from "./actions";
-import { SendButton } from "./SendButton";
 
 export const metadata = { title: "New-arrival sends" };
 
@@ -30,7 +29,7 @@ export default async function BroadcastsPage() {
   return (
     <div className="space-y-6">
       <h1 className="text-xl font-bold">New-arrival sends</h1>
-      <p className="text-sm text-gray-600">{audience ?? 0} customers are opted in. Products you publish with “Add to today’s combined send” collect here.</p>
+      <p className="text-sm text-gray-600">{audience ?? 0} customers are opted in. Sends now go one product at a time, 100 customers per click, from each product&apos;s page. This page shows the history.</p>
 
       {drafts.length === 0 && <p className="card text-gray-500">No combined send waiting.</p>}
       {drafts.map((b) => {
@@ -56,7 +55,7 @@ export default async function BroadcastsPage() {
               </div>
             )}
             <div className="flex gap-2">
-              <SendButton id={b.id} audience={audience ?? 0} disabled={!preview} />
+              <p className="flex-1 text-sm text-gray-600">Combined sends are switched off (they went to everyone at once). Send each product from its own page, 100 at a time.</p>
               <form action={cancelBroadcast.bind(null, b.id)}><button className="btn-ghost btn-sm">Discard</button></form>
             </div>
           </section>

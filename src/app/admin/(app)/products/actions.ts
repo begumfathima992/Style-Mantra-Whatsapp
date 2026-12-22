@@ -4,21 +4,20 @@ import { redirect } from "next/navigation";
 import { requireStaff } from "@/lib/auth";
 import { supabaseAdmin } from "@/lib/supabase/admin";
 import { syncProductToCatalog } from "@/lib/catalog";
-import { enqueueBroadcast } from "@/lib/queue/enqueue";
-import { allowedRecipients, kickQueue, runQueue } from "@/lib/queue/run";
-import { enqueueNextBatch, productBatchStats } from "@/lib/queue/batches";
-import { isQuietHours } from "@/lib/queue/process";
+import { batchConfig, runQueue } from "@/lib/queue/run";
+import { BatchError, enqueueNextBatch, productBatchStats, SupabaseBatchStore } from "@/lib/queue/batches";
+import { HELD_BY_META, isQuietHours } from "@/lib/queue/process";
 import { env } from "@/lib/env";
 import { whatsapp, WhatsAppApiError } from "@/lib/whatsapp";
 import { sendNewArrivalTest, TestSendError } from "@/lib/whatsapp/test-send";
-import { londonDate } from "@/lib/format";
-import type { Broadcast, Product, Variant } from "@/lib/types";
+import type { Product, Variant } from "@/lib/types";
 import { productInput } from "./schema";
 
-export type SaveState = { error?: string; notice?: string } | null;
+/** warning = amber: it worked, but not fully (e.g. Meta held the message). */
+export type SaveState = { error?: string; notice?: string; warning?: string } | null;
 
 export async function saveProduct(_prev: SaveState, formData: FormData): Promise<SaveState> {
-  const { supabase, user } = await requireStaff();
+  const { supabase } = await requireStaff();
   let raw: unknown;
   try {
     raw = JSON.parse(String(formData.get("payload")));
@@ -77,47 +76,19 @@ export async function saveProduct(_prev: SaveState, formData: FormData): Promise
     if (vErr) return { error: `Size ${v.size}: ${vErr.message}` };
   }
 
-  // ── WhatsApp: catalogue sync, then (first publish only) new-arrival send
+  // ── WhatsApp catalogue sync. Saving/publishing NEVER messages customers: only the owner's
+  //    "Send to next 100 customers" button (after its confirm step) queues anyone.
   let notice = "Saved.";
   if (saved.active || before?.active) {
     const sync = await syncProductToCatalog(supabaseAdmin(), saved.id);
     notice += sync.ok ? " Synced to WhatsApp catalogue." : ` Catalogue sync failed: ${sync.error}`;
   }
-  if (firstPublish && input.send !== "none") {
-    notice += " " + (await scheduleNewArrival(saved.id, input.send, user.id));
-  }
+  if (firstPublish) notice += " No customers were messaged. Use the WhatsApp box below to send it.";
 
   revalidatePath("/admin/products");
   revalidatePath(`/p/${saved.code}`);
   if (!input.id) redirect(`/admin/products/${saved.id}?saved=1`);
   return { notice };
-}
-
-async function scheduleNewArrival(productId: string, mode: "now" | "combined", userId: string): Promise<string> {
-  const db = supabaseAdmin();
-  const today = londonDate();
-  if (mode === "combined") {
-    const { data: draft } = await db.from("broadcasts").select("*").eq("for_date", today).eq("status", "draft").maybeSingle<Broadcast>();
-    if (draft) {
-      if (!draft.product_ids.includes(productId)) {
-        await db.from("broadcasts").update({ product_ids: [...draft.product_ids, productId] }).eq("id", draft.id);
-      }
-    } else {
-      await db.from("broadcasts").insert({ product_ids: [productId], for_date: today, created_by: userId, status: "draft" });
-    }
-    return "Added to today's combined send — send it from the Sends page.";
-  }
-  const { data: bc, error } = await db
-    .from("broadcasts")
-    .insert({ product_ids: [productId], for_date: today, created_by: userId, status: "queued" })
-    .select()
-    .single<Broadcast>();
-  if (error || !bc) return `Couldn't queue the send: ${error?.message}`;
-  const n = await enqueueBroadcast(db, bc.id);
-  kickQueue();
-  return isQuietHours(new Date())
-    ? `New-arrival message queued for ${n} customers. It's quiet hours (9pm–9am), so it goes out at 9am. Use "Send test to my number" to check it now.`
-    : `New-arrival message queued for ${n} customers. Sending now.`;
 }
 
 /** Admin: send this product's new_arrival to WA_TEST_RECIPIENT right now (no queue, no quiet hours). */
@@ -132,7 +103,9 @@ export async function sendTestToMe(productId: string, _prev: SaveState): Promise
       template: e.WA_TEMPLATE_NEW_ARRIVAL,
       language: e.WA_TEMPLATE_LANGUAGE,
     });
-    return { notice: `Test sent to ${res.request.to}: Meta ${res.messageStatus ?? "accepted"} (${res.messageId}).` };
+    if (res.messageStatus === HELD_BY_META)
+      return { warning: `Held by Meta, not delivered yet. Meta is checking this template's quality before delivering it to ${res.request.to}.` };
+    return { notice: `Test sent to ${res.request.to}: Meta ${res.messageStatus ?? "accepted"} it (${res.messageId}).` };
   } catch (err) {
     if (err instanceof TestSendError) return { error: err.message };
     if (err instanceof WhatsAppApiError) return { error: `Meta refused it: ${err.message}` };
@@ -148,30 +121,39 @@ export async function resyncCatalog(productId: string) {
 }
 
 /**
- * Owner only: "Send to all customers" in batches. Queues the next 100 opted-in customers who
- * haven't had this product and, outside quiet hours, sends them straight away (respecting test
- * mode and the daily Meta limit). During quiet hours they wait for 9am.
+ * Owner only: queue the next batch (<= 100) of opted-in customers who haven't had this product,
+ * and send it now. Refused during quiet hours. Never starts another batch afterwards. `expected` is the
+ * number the owner confirmed; if it no longer matches, nothing is queued.
  */
-export async function sendNextBatch(productId: string, _prev: SaveState): Promise<SaveState> {
+export async function sendNextBatch(productId: string, _prev: SaveState, formData: FormData): Promise<SaveState> {
   const { user } = await requireStaff({ role: "owner" });
-  const db = supabaseAdmin();
+  const expected = Number(formData.get("expected"));
+  if (!Number.isInteger(expected) || expected <= 0) return { error: "Reload the page and try again." };
+  // Marketing only goes out 09:00-21:00 UK. Refuse rather than queue for 9am: a batch only
+  // ever starts from a click, and it should finish while you're watching.
+  if (isQuietHours(new Date())) return { error: "It's quiet hours (9pm to 9am UK), so nothing was queued. Click again after 9am." };
+  const store = new SupabaseBatchStore(supabaseAdmin());
+  const cfg = batchConfig();
   try {
-    const { jobIds } = await enqueueNextBatch(db, productId, user.id, 100);
-    if (jobIds.length === 0) return { error: "Everyone opted in has already had this product (or it's waiting to send)." };
-    const quiet = isQuietHours(new Date());
-    const r = quiet ? null : await runQueue(50_000, { jobIds });
-    const stats = await productBatchStats(db, productId);
+    const { jobIds } = await enqueueNextBatch(store, { productId, userId: user.id, expected, ...cfg });
+    if (jobIds.length === 0) return { error: "That batch was already queued (double click?). Nothing more was sent." };
+    const r = await runQueue(180_000, { jobIds });
     revalidatePath(`/admin/products/${productId}`);
     revalidatePath("/admin/broadcasts");
-    const done = r
-      ? [`${r.sent} sent`, r.skipped && `${r.skipped} skipped${allowedRecipients(env()) ? " (test mode)" : ""}`, r.retried && `${r.retried} will retry`, r.failed && `${r.failed} failed`]
-          .filter(Boolean).join(", ")
-      : "queued; it's quiet hours (9pm–9am), so they go out at 9am";
-    const waiting = r ? jobIds.length - r.sent - r.skipped - r.failed : 0;
-    return {
-      notice: `Batch of ${jobIds.length}: ${done}.${waiting > 0 ? ` ${waiting} still waiting (daily limit or retry).` : ""} ${stats.remaining} customers left who haven't had it.`,
-    };
+    const s = await productBatchStats(store, productId, cfg);
+    const parts = [
+      `${r.sent} sent`,
+      r.held && `${r.held} held by Meta (not delivered yet)`,
+      r.failed && `${r.failed} failed`,
+      r.retried && `${r.retried} will retry`,
+      r.skipped && `${r.skipped} skipped${cfg.testMode ? " (test mode, not messaged)" : ""}`,
+    ].filter(Boolean).join(", ");
+    const summary = `Batch of ${jobIds.length}: ${parts}.${s.waiting ? ` ${s.waiting} still waiting.` : ""} ${s.left} customers left.`;
+    if (r.stopped) return { error: `STOPPED: ${r.stopped}. ${summary} The rest of the batch was not sent and counts as left. Fix this in Meta before sending more.` };
+    if (r.held) return { warning: summary };
+    return { notice: summary };
   } catch (err) {
+    if (err instanceof BatchError) return { error: err.message };
     console.error("[sendNextBatch]", err);
     return { error: (err as Error).message };
   }

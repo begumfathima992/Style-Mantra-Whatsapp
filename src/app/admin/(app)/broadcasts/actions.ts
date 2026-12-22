@@ -2,25 +2,11 @@
 import { revalidatePath } from "next/cache";
 import { requireStaff } from "@/lib/auth";
 import { supabaseAdmin } from "@/lib/supabase/admin";
-import { enqueueBroadcast } from "@/lib/queue/enqueue";
-import { kickQueue } from "@/lib/queue/run";
-import type { Broadcast } from "@/lib/types";
 
-export async function sendBroadcast(id: string): Promise<{ ok: boolean; message: string }> {
+/** Switched off: a combined send queued every customer at once. Products now go out in batches of 100. */
+export async function sendBroadcast(_id: string): Promise<{ ok: boolean; message: string }> {
   await requireStaff();
-  const db = supabaseAdmin();
-  // Claim the draft so a double tap can't send twice.
-  const { data: claimed } = await db.from("broadcasts").update({ status: "queued" }).eq("id", id).eq("status", "draft").select().maybeSingle<Broadcast>();
-  if (!claimed) return { ok: false, message: "This send has already gone (or was cancelled)." };
-  try {
-    const n = await enqueueBroadcast(db, id);
-    kickQueue();
-    revalidatePath("/admin/broadcasts");
-    return { ok: true, message: `Queued for ${n} customers. Messages go out over the next few minutes (marketing pauses 9pm–9am).` };
-  } catch (e) {
-    await db.from("broadcasts").update({ status: "draft" }).eq("id", id);
-    return { ok: false, message: (e as Error).message };
-  }
+  return { ok: false, message: "Combined sends are switched off. Send each product from its page, 100 customers at a time." };
 }
 
 export async function cancelBroadcast(id: string) {

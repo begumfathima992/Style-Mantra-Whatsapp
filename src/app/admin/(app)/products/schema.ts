@@ -17,7 +17,6 @@ export const productInput = z.object({
   images: z.array(z.string().url()).max(10),
   active: z.boolean(),
   variants: z.array(variantInput).min(1, "Add at least one size"),
-  send: z.enum(["now", "combined", "none"]).default("combined"),
 });
 
 export type ProductInput = z.infer<typeof productInput>;

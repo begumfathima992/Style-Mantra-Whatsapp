@@ -114,7 +114,7 @@ describe("processQueue", () => {
     const repo = new MemoryRepo([job()], [customer()]);
     const client = new MockWhatsAppClient(false);
     const res = await processQueue({ ...base, repo, client });
-    expect(res).toEqual({ sent: 1, failed: 0, retried: 0, skipped: 0 });
+    expect(res).toEqual({ sent: 1, failed: 0, retried: 0, skipped: 0, held: 0 });
     expect(repo.sent[0]?.wa).toMatch(/^wamid\./);
     const payload = client.sent[0]!.payload as SendTemplateInput;
     expect(payload.to).toBe("+447700900123");

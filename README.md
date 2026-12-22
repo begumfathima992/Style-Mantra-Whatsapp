@@ -183,7 +183,7 @@ Definitions are in `templates/whatsapp/`. They use **named parameters** (`{{name
 
 | Template | Category | Sent when |
 |---|---|---|
-| `new_arrival` | MARKETING | product published (or combined send), to opted-in customers only. Image header, "Shop now" URL button (`https://<site>/{{1}}`), "Reserve" quick reply, STOP footer |
+| `new_arrival` | MARKETING | owner sends a product in batches of 100, to opted-in customers only. Image header, "Shop now" URL button (`https://<site>/{{1}}`), "Reserve" quick reply, STOP footer |
 | `order_confirmed` | UTILITY | Stripe payment succeeded |
 | `order_ready_v2` | UTILITY | staff taps **Mark ready** (collection) |
 | `order_shipped` | UTILITY | staff taps **Add tracking** (delivery) |
@@ -214,8 +214,14 @@ npm run customers:import -- "customer contacts.xlsx" --commit   # write (needs m
 Columns `CUSTOMER NAME`, `PHONE` (required), `EMAIL`, `DESCRIPTION`, `DEMAND`. UK numbers are normalised to +44 (Excel's lost leading 0 is restored); landlines, blanks and unclear numbers are skipped and reported by row (numbers masked). Anyone who replied STOP stays opted out. Spreadsheets/CSVs are git-ignored: never commit customer data.
 
 - **`WA_SEND_MODE=test`** (the default): the queue only messages `WA_TEST_RECIPIENT` / `WA_TEST_RECIPIENTS`; every other customer's message is *skipped*, never sent. Set `live` only on a real WhatsApp number.
-- **`WA_DAILY_LIMIT`** (default 250): Meta's tier, distinct customers per rolling 24h. Marketing stops at the cap and continues the next day; order updates always go. `QUEUE_RATE_PER_SECOND` defaults to 5.
-- **Product page → "Send to all customers"** (owner): queues the next 100 opted-in customers who haven't had that product and sends them (outside 9pm–9am). Shows how many are left; click again for the next 100.
+- **`WA_DAILY_LIMIT`** (default 200): distinct customers per rolling 24h. Our Meta tier is 250, so 200 = two batches a day with headroom. Marketing stops at the cap; order updates always go. `QUEUE_RATE_PER_SECOND` defaults to 5.
+- **Saving or publishing a product never messages anyone.** (The old "Send now" / combined send queued every customer at once; both are gone.)
+- **Product page → "Send to next N customers"** (owner only). Each click, after a confirm showing the exact number, queues the next ≤100 opted-in customers who haven't been sent that product and sends them straight away. Then:
+  - No automatic next batch; the button stays locked until the current batch has finished (nothing waiting), is refused 9pm–9am UK, and stops at the daily limit.
+  - Never twice: one key per (product, customer); a double click inserts nothing the second time.
+  - Shows totals and the last batch: sent, delivered, held by Meta (`held_for_quality_assessment`: not delivered yet), failed, waiting, left. "Everyone has had it" only when every opted-in customer was really sent it.
+  - A Meta block (e.g. "API access blocked"), rate limit or quality error **stops the batch**: the unsent are marked `stopped: …`, count as left, and a red warning shows on the page.
+  - Cancelled or stopped customers count as left, so a later batch can reach them. In test mode, test-skipped customers count as done for test runs but as left once you go live.
 - **Customers page**: totals, search (name, phone, email, notes), Unsubscribe (staff) / Re-subscribe (owner). WhatsApp STOP/UNSUBSCRIBE replies opt people out automatically.
 
 Approval usually takes minutes to a day. If Meta re-categorises a utility template as marketing, reword it to be purely transactional. The site domain is fixed in the `new_arrival` button URL, so submit after you know your production domain. If you change it, submit a new version.

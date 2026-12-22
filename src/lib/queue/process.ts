@@ -6,16 +6,39 @@ import type { Customer, MessageJob } from "../types";
 export interface QueueRepo {
   claim(limit: number, includeMarketing: boolean): Promise<MessageJob[]>;
   getCustomer(id: string): Promise<Customer | null>;
-  markSent(job: MessageJob, waMessageId: string): Promise<void>;
+  /** metaStatus: Meta's send-time status ("accepted" or "held_for_quality_assessment"). */
+  markSent(job: MessageJob, waMessageId: string, metaStatus?: string): Promise<void>;
   /** retryAt = null -> permanently failed */
   markFailed(job: MessageJob, error: string, retryAt: Date | null): Promise<void>;
   markSkipped(job: MessageJob, reason: string): Promise<void>;
   /** Distinct customers sent any template since `since` (Meta's rolling 24h tier limit). */
   recipientsSentSince?(since: Date): Promise<number>;
+  /** Batch stopped: skip every still-queued marketing job (they count as "left", not sent). */
+  stopQueuedMarketing?(reason: string): Promise<number>;
 }
 
 /** Skip reason for jobs blocked by test mode. Batches treat these as "done" for that product. */
 export const TEST_MODE_SKIP = "test_mode: not a test recipient";
+/** Prefix of the skip reason for jobs halted because Meta blocked, rate-limited or flagged us. */
+export const STOPPED_PREFIX = "stopped: ";
+/** Meta's send-time status when it holds a marketing message to check quality. Not delivered yet. */
+export const HELD_BY_META = "held_for_quality_assessment";
+
+/**
+ * Meta errors that must stop a marketing batch (not just fail one message): the account or app is
+ * blocked, we're being rate-limited, or Meta is flagging quality. Returns the warning to show.
+ */
+export function stopReasonFor(err: WhatsAppApiError): string | null {
+  const c = err.code;
+  if (c === null) return null;
+  if (c === 200 || c === 3 || c === 10 || c === 190 || c === 368 || c === 131005 || c === 131031)
+    return `Meta blocked or refused access ${err.message}`;
+  if (c === 4 || c === 17 || c === 32 || c === 613 || c === 80007 || c === 130429 || c === 131056)
+    return `Meta rate limit ${err.message}`;
+  if (c === 131048 || c === 132015 || c === 132016)
+    return `Meta quality warning ${err.message}`;
+  return null;
+}
 
 export interface ProcessOptions {
   repo: QueueRepo;
@@ -46,6 +69,10 @@ export interface ProcessResult {
   failed: number;
   retried: number;
   skipped: number;
+  /** Meta's send-time "held_for_quality_assessment" (counted in sent too). */
+  held: number;
+  /** Set when the marketing batch was stopped because of a Meta block / rate limit / quality warning. */
+  stopped?: string;
 }
 
 const CHUNK = 25;
@@ -76,7 +103,8 @@ export async function processQueue(opts: ProcessOptions): Promise<ProcessResult>
   const gapMs = 1000 / opts.ratePerSecond;
   const started = now().getTime();
   const budget = opts.timeBudgetMs ?? 50_000;
-  const result: ProcessResult = { sent: 0, failed: 0, retried: 0, skipped: 0 };
+  const result: ProcessResult = { sent: 0, failed: 0, retried: 0, skipped: 0, held: 0 };
+  let marketingStopped = false;
   let processed = 0;
   // Meta tier: distinct customers per rolling 24h. Utility (order updates) always goes;
   // marketing is only claimed while we're under the cap, and never more than what's left.
@@ -87,13 +115,18 @@ export async function processQueue(opts: ProcessOptions): Promise<ProcessResult>
   }
 
   while (processed < opts.batchSize && now().getTime() - started < budget) {
-    const marketingOk = (opts.ignoreQuietHours || !isQuietHours(now())) && capLeft > 0;
+    const marketingOk = !marketingStopped && (opts.ignoreQuietHours || !isQuietHours(now())) && capLeft > 0;
     const want = Math.min(CHUNK, opts.batchSize - processed, marketingOk ? capLeft : CHUNK);
     const jobs = await opts.repo.claim(want, marketingOk);
     if (jobs.length === 0) break;
 
     for (const job of jobs) {
       processed++;
+      if (marketingStopped && job.kind === "marketing") {
+        await opts.repo.markSkipped(job, STOPPED_PREFIX + result.stopped);
+        result.skipped++;
+        continue;
+      }
       // Re-check consent at send time: a STOP may have arrived after queueing.
       const customer = await opts.repo.getCustomer(job.customer_id);
       if (opts.allowedRecipients && customer && !opts.allowedRecipients.has(customer.phone_e164)) {
@@ -118,17 +151,27 @@ export async function processQueue(opts: ProcessOptions): Promise<ProcessResult>
       }
 
       try {
-        const { messageId } = await opts.client.sendTemplate({
+        const { messageId, messageStatus } = await opts.client.sendTemplate({
           to: customer!.phone_e164,
           template: opts.templateNames?.[job.template as TemplateName] ?? job.template,
           language: opts.language,
           components,
         });
-        await opts.repo.markSent(job, messageId);
+        await opts.repo.markSent(job, messageId, messageStatus);
         result.sent++;
+        if (messageStatus === HELD_BY_META) result.held++;
         if (job.kind === "marketing") capLeft--;
       } catch (e) {
         const err = e instanceof WhatsAppApiError ? e : new WhatsAppApiError(String((e as Error)?.message ?? e), 0, null, true);
+        const stop = job.kind === "marketing" ? stopReasonFor(err) : null;
+        if (stop) {
+          // Nothing was sent. Halt the batch: this job and every queued marketing job go back to "left".
+          marketingStopped = true;
+          result.stopped = stop;
+          await opts.repo.markSkipped(job, STOPPED_PREFIX + stop);
+          result.skipped += 1 + ((await opts.repo.stopQueuedMarketing?.(stop)) ?? 0);
+          continue;
+        }
         const canRetry = err.retryable && job.attempts < job.max_attempts;
         const retryAt = canRetry ? new Date(now().getTime() + backoffMs(job.attempts, opts.random)) : null;
         await opts.repo.markFailed(job, err.message, retryAt);

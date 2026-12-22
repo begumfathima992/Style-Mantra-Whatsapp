@@ -161,9 +161,10 @@ describe("handleWhatsAppPayload", () => {
 
 describe("status ordering", () => {
   it("never moves backwards", () => {
-    expect(overwritableBy("delivered")).toEqual(["accepted", "sent"]);
-    expect(overwritableBy("read")).toEqual(["accepted", "sent", "delivered"]);
-    expect(overwritableBy("sent")).toEqual(["accepted"]);
+    expect(overwritableBy("delivered")).toEqual(["held_for_quality_assessment", "accepted", "sent"]);
+    expect(overwritableBy("read")).toEqual(["held_for_quality_assessment", "accepted", "sent", "delivered"]);
+    expect(overwritableBy("sent")).toEqual(["held_for_quality_assessment", "accepted"]);
+    expect(overwritableBy("failed")).toContain("held_for_quality_assessment");
     expect(overwritableBy("failed")).not.toContain("read");
     expect(overwritableBy("bogus")).toEqual([]);
   });

@@ -31,7 +31,7 @@ const serverSchema = z.object({
   WA_SEND_MODE: z.enum(["test", "live"]).default("test"),
   WA_TEST_RECIPIENTS: z.string().default(""), // extra test numbers, comma-separated
   // Meta messaging tier: max distinct customers per rolling 24h (250 / 1000 / 10000 / 100000).
-  WA_DAILY_LIMIT: z.coerce.number().int().min(1).default(250),
+  WA_DAILY_LIMIT: z.coerce.number().int().min(1).default(200),
   CRON_SECRET: z.string().default(""),
   QUEUE_BATCH_SIZE: z.coerce.number().int().min(1).max(1000).default(200),
   QUEUE_RATE_PER_SECOND: z.coerce.number().min(0.1).max(80).default(5),

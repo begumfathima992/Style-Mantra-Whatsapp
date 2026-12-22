@@ -47,12 +47,13 @@ export function detectKeyword(text: string | undefined | null): Keyword {
 }
 
 // ── Delivery status ordering (webhooks can arrive out of order) ─────────────
-const RANK: Record<string, number> = { accepted: 0, sent: 1, delivered: 2, read: 3, failed: 4 };
+// held_for_quality_assessment = Meta is holding the message (send-time status), so any later status replaces it.
+const RANK: Record<string, number> = { held_for_quality_assessment: 0, accepted: 0, sent: 1, delivered: 2, read: 3, failed: 4 };
 /** Statuses an incoming status may overwrite. "failed" can replace anything but "read". */
 export function overwritableBy(next: string): string[] {
   const r = RANK[next];
   if (r === undefined) return [];
-  if (next === "failed") return ["accepted", "sent", "delivered"];
+  if (next === "failed") return ["held_for_quality_assessment", "accepted", "sent", "delivered"];
   return Object.keys(RANK).filter((s) => RANK[s]! < r && s !== "failed");
 }
 

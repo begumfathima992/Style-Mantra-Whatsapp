@@ -5,9 +5,10 @@ import { formatDateTime } from "@/lib/format";
 import type { ProductWithVariants } from "@/lib/types";
 import { ProductForm } from "../ProductForm";
 import { resyncCatalog, sendNextBatch, sendTestToMe } from "../actions";
-import { productBatchStats } from "@/lib/queue/batches";
+import { productBatchStats, SupabaseBatchStore } from "@/lib/queue/batches";
+import { batchConfig } from "@/lib/queue/run";
+import { isQuietHours } from "@/lib/queue/process";
 import { supabaseAdmin } from "@/lib/supabase/admin";
-import { env } from "@/lib/env";
 import { WhatsAppActions } from "./WhatsAppActions";
 
 export default async function EditProductPage({ params }: { params: Promise<{ id: string }> }) {
@@ -18,7 +19,7 @@ export default async function EditProductPage({ params }: { params: Promise<{ id
   const product = data as ProductWithVariants;
   product.variants.sort((a, b) => a.size.localeCompare(b.size, "en", { numeric: true }));
   const canMessage = product.active && product.images.length > 0;
-  const stats = canMessage ? await productBatchStats(supabaseAdmin(), product.id) : null;
+  const stats = canMessage ? await productBatchStats(new SupabaseBatchStore(supabaseAdmin()), product.id, batchConfig()) : null;
 
   return (
     <div className="space-y-4">
@@ -52,7 +53,7 @@ export default async function EditProductPage({ params }: { params: Promise<{ id
           sendTest={sendTestToMe.bind(null, product.id)}
           sendBatch={staff.role === "owner" ? sendNextBatch.bind(null, product.id) : undefined}
           stats={stats}
-          testMode={env().WA_SEND_MODE === "test"}
+          quietHours={isQuietHours(new Date())}
         />
       )}
     </div>

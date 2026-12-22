@@ -1,7 +1,7 @@
 import "server-only";
 import type { Db } from "../db";
 import type { Customer, MessageJob } from "../types";
-import type { QueueRepo } from "./process";
+import { HELD_BY_META, STOPPED_PREFIX, type QueueRepo } from "./process";
 
 export class SupabaseQueueRepo implements QueueRepo {
   constructor(private readonly db: Db) {}
@@ -18,14 +18,14 @@ export class SupabaseQueueRepo implements QueueRepo {
     return data as Customer | null;
   }
 
-  async markSent(job: MessageJob, waMessageId: string) {
+  async markSent(job: MessageJob, waMessageId: string, metaStatus?: string) {
     const at = new Date().toISOString();
     await this.must(
       this.db.from("message_queue").update({ status: "sent", wa_message_id: waMessageId, sent_at: at, locked_at: null, last_error: null }).eq("id", job.id),
     );
     await this.must(
       this.db.from("message_log").upsert(
-        { customer_id: job.customer_id, template: job.template, status: "accepted", wa_message_id: waMessageId, job_id: job.id },
+        { customer_id: job.customer_id, template: job.template, status: metaStatus === HELD_BY_META ? HELD_BY_META : "accepted", wa_message_id: waMessageId, job_id: job.id },
         { onConflict: "wa_message_id", ignoreDuplicates: true },
       ),
     );
@@ -56,6 +56,17 @@ export class SupabaseQueueRepo implements QueueRepo {
       .limit(100_000);
     if (error) throw error;
     return new Set((data ?? []).map((r) => r.customer_id as string)).size;
+  }
+
+  async stopQueuedMarketing(reason: string) {
+    const { data, error } = await this.db
+      .from("message_queue")
+      .update({ status: "skipped", locked_at: null, last_error: STOPPED_PREFIX + reason })
+      .eq("status", "queued")
+      .eq("kind", "marketing")
+      .select("id");
+    if (error) throw error;
+    return data?.length ?? 0;
   }
 
   async markSkipped(job: MessageJob, reason: string) {

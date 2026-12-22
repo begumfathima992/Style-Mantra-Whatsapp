@@ -15,6 +15,11 @@ export function allowedRecipients(e: ServerEnv): Set<string> | null {
   return new Set(nums);
 }
 
+/** Settings for product batches: test mode unless WA_SEND_MODE=live, and the daily Meta limit. */
+export function batchConfig(e: ServerEnv = env()) {
+  return { testMode: e.WA_SEND_MODE !== "live", dailyLimit: e.WA_DAILY_LIMIT };
+}
+
 export function runQueue(timeBudgetMs = 50_000, scope?: { jobIds: string[]; ignoreQuietHours?: boolean }) {
   const e = env();
   return processQueue({

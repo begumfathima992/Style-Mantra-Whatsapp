@@ -40,7 +40,8 @@ export interface CatalogItem {
 
 export interface WhatsAppClient {
   /** `raw` is Meta's JSON response (Graph client only), for logging. */
-  sendTemplate(input: SendTemplateInput): Promise<{ messageId: string; raw?: unknown }>;
+  /** messageStatus: Meta's send-time status, e.g. "accepted" or "held_for_quality_assessment". */
+  sendTemplate(input: SendTemplateInput): Promise<{ messageId: string; messageStatus?: string; raw?: unknown }>;
   /** Free-form text: only allowed inside the 24h customer-service window. */
   sendText(to: string, body: string): Promise<{ messageId: string }>;
   upsertCatalogItem(item: CatalogItem): Promise<{ retailerId: string }>;
@@ -69,17 +70,19 @@ export class WhatsAppApiError extends Error {
     readonly httpStatus: number,
     readonly code: number | null,
     readonly retryable: boolean,
+    readonly subcode: number | null = null,
   ) {
     super(message);
     this.name = "WhatsAppApiError";
   }
 
   static fromResponse(status: number, body: unknown): WhatsAppApiError {
-    const err = (body as { error?: { message?: string; code?: number; error_data?: { details?: string } } })?.error;
+    const err = (body as { error?: { message?: string; code?: number; error_subcode?: number; error_data?: { details?: string } } })?.error;
     const code = typeof err?.code === "number" ? err.code : null;
+    const subcode = typeof err?.error_subcode === "number" ? err.error_subcode : null;
     const msg = [err?.message ?? `HTTP ${status}`, err?.error_data?.details].filter(Boolean).join(" — ");
     const retryable = status >= 500 || status === 429 || (code !== null && RETRYABLE_CODES.has(code));
-    return new WhatsAppApiError(`[${code ?? status}] ${msg}`, status, code, retryable);
+    return new WhatsAppApiError(`[${code ?? status}${subcode ? `/${subcode}` : ""}] ${msg}`, status, code, retryable, subcode);
   }
 }
 
@@ -130,7 +133,7 @@ export class GraphWhatsAppClient implements WhatsAppClient {
   }
 
   private async postTemplate(input: SendTemplateInput, components: TemplateComponent[]) {
-    const json = await this.call<{ messages?: Array<{ id: string }> }>(`${this.cfg.phoneNumberId}/messages`, {
+    const json = await this.call<{ messages?: Array<{ id: string; message_status?: string }> }>(`${this.cfg.phoneNumberId}/messages`, {
       messaging_product: "whatsapp",
       recipient_type: "individual",
       to: input.to.replace(/^\+/, ""),
@@ -139,7 +142,7 @@ export class GraphWhatsAppClient implements WhatsAppClient {
     });
     const id = json.messages?.[0]?.id;
     if (!id) throw new WhatsAppApiError("No message id in response", 200, null, false);
-    return { messageId: id, raw: json as unknown };
+    return { messageId: id, messageStatus: json.messages?.[0]?.message_status, raw: json as unknown };
   }
 
   async sendText(to: string, body: string) {
@@ -201,12 +204,15 @@ export class MockWhatsAppClient implements WhatsAppClient {
   readonly sent: Array<{ kind: "template" | "text"; to: string; payload: unknown }> = [];
   readonly catalog = new Map<string, CatalogItem>();
   private n = 0;
+  /** Tests: decide Meta's reply per send (a status, or throw a WhatsAppApiError). */
+  respond?: (input: SendTemplateInput, n: number) => { messageStatus?: string } | void;
   constructor(private readonly log = true) {}
 
   async sendTemplate(input: SendTemplateInput) {
+    const r = this.respond?.(input, this.n + 1); // may throw: nothing is recorded as sent
     this.sent.push({ kind: "template", to: input.to, payload: input });
     if (this.log) console.info("[whatsapp:mock] template", input.template, "->", input.to, JSON.stringify(input.components));
-    return { messageId: `wamid.mock.${++this.n}` };
+    return { messageId: `wamid.mock.${++this.n}`, messageStatus: r?.messageStatus ?? "accepted" };
   }
   async sendText(to: string, body: string) {
     this.sent.push({ kind: "text", to, payload: body });
