@@ -60,8 +60,11 @@ export async function sendNewArrivalTest(db: AnyDb, client: WhatsAppClient | nul
   const request = { to: phone, template: o.template, language: o.language, components };
   if (o.dryRun || !client) return { request: { ...request, to: maskPhone(phone) }, productCode: product.code };
 
-  const { messageId, raw } = await client.sendTemplate(request);
-  const messageStatus = (raw as { messages?: Array<{ message_status?: string }> } | undefined)?.messages?.[0]?.message_status;
-  await db.from("message_log").insert({ customer_id: customer.id, template: o.template, status: "accepted", wa_message_id: messageId, error: "test send" });
+  const sent = await client.sendTemplate(request);
+  const { messageId, raw } = sent;
+  const messageStatus = sent.messageStatus ?? (raw as { messages?: Array<{ message_status?: string }> } | undefined)?.messages?.[0]?.message_status;
+  // Log what Meta actually said: a held message is not "accepted" for delivery yet.
+  const logStatus = messageStatus === "held_for_quality_assessment" ? messageStatus : "accepted";
+  await db.from("message_log").insert({ customer_id: customer.id, template: o.template, status: logStatus, wa_message_id: messageId, error: "test send" });
   return { request: { ...request, to: maskPhone(phone) }, productCode: product.code, messageId, messageStatus, raw };
 }

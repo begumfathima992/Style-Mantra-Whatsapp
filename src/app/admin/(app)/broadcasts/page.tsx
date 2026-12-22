@@ -2,19 +2,38 @@ import Image from "next/image";
 import { requireStaff } from "@/lib/auth";
 import { formatDateTime, formatPence } from "@/lib/format";
 import { newArrivalParams } from "@/lib/messages";
+import { maskPhone } from "@/lib/phone";
 import type { Broadcast, Product } from "@/lib/types";
 import { cancelBroadcast, removeFromBroadcast } from "./actions";
 
 export const metadata = { title: "New-arrival sends" };
 
+type LogRow = { id: string; template: string; status: string; error: string | null; wa_message_id: string | null; created_at: string; updated_at: string; customers: { name: string | null; phone_e164: string } | null };
+
+/** Meta's statuses in plain words. Only delivered/read are green. */
+function statusLabel(s: string): { text: string; cls: string } {
+  switch (s) {
+    case "read": return { text: "Read", cls: "bg-green-100 text-green-800" };
+    case "delivered": return { text: "Delivered", cls: "bg-green-100 text-green-800" };
+    case "sent": return { text: "Sent, not delivered yet", cls: "bg-gray-100 text-gray-700" };
+    case "accepted": return { text: "Accepted by Meta, no report yet", cls: "bg-gray-100 text-gray-700" };
+    case "held_for_quality_assessment": return { text: "Held by Meta, not delivered yet", cls: "bg-amber-100 text-amber-900" };
+    case "failed": return { text: "Failed", cls: "bg-red-100 text-red-700" };
+    default: return { text: s, cls: "bg-gray-100 text-gray-700" };
+  }
+}
+
 type Stats = { broadcast_id: string; total: number; pending: number; sent: number; failed: number; skipped: number; delivered: number; read: number };
 
 export default async function BroadcastsPage() {
   const { supabase } = await requireStaff();
-  const [{ data: bcs }, { count: audience }] = await Promise.all([
+  const [{ data: bcs }, { count: audience }, { data: logs }] = await Promise.all([
     supabase.from("broadcasts").select("*").order("created_at", { ascending: false }).limit(20),
     supabase.from("customers").select("id", { count: "exact", head: true }).eq("opted_in", true).is("opted_out_at", null),
+    // Messages Meta accepted (have a wamid), newest activity first: delivery reports update these rows.
+    supabase.from("message_log").select("id, template, status, error, wa_message_id, created_at, updated_at, customers(name, phone_e164)").not("wa_message_id", "is", null).order("updated_at", { ascending: false }).limit(20),
   ]);
+  const reports = (logs ?? []) as unknown as LogRow[];
   const broadcasts = (bcs ?? []) as Broadcast[];
   const productIds = [...new Set(broadcasts.flatMap((b) => b.product_ids))];
   const [{ data: prods }, { data: stats }] = await Promise.all([
@@ -61,6 +80,33 @@ export default async function BroadcastsPage() {
           </section>
         );
       })}
+
+      <section className="space-y-2">
+        <h2 className="font-semibold">WhatsApp delivery reports</h2>
+        <p className="text-sm text-gray-600">The last 20 messages Meta accepted, updated by Meta&apos;s webhook as they&apos;re delivered, read or fail.</p>
+        {reports.length === 0 && <p className="card text-gray-500">No messages yet.</p>}
+        {reports.length > 0 && (
+          <ul className="card divide-y text-sm">
+            {reports.map((r) => {
+              const l = statusLabel(r.status);
+              return (
+                <li key={r.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
+                  <span>
+                    <span className="font-mono text-xs text-gray-500">{r.template}</span>{" "}
+                    {r.customers ? `${r.customers.name ?? ""} ${maskPhone(r.customers.phone_e164)}` : "unknown"}
+                    {r.error === "test send" && <span className="ml-1 text-xs text-gray-500">(test)</span>}
+                  </span>
+                  <span className="flex items-center gap-2">
+                    <span className={`badge ${l.cls}`}>{l.text}</span>
+                    <span className="text-xs text-gray-500">{formatDateTime(r.updated_at)}</span>
+                  </span>
+                  {r.status === "failed" && r.error && r.error !== "test send" && <span className="w-full text-xs text-red-700">{r.error}</span>}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </section>
 
       <section className="space-y-2">
         <h2 className="font-semibold">Recent</h2>
